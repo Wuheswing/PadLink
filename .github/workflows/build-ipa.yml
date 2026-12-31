@@ -1,0 +1,107 @@
+name: Build iPadOS Unsigned IPA (PadLink)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Optional custom Bundle ID (e.g. com.yourname.padlink)"
+        required: false
+        default: "com.padlink.ipad"
+        type: string
+      runner:
+        description: "macOS Runner label"
+        required: false
+        default: "macos-latest"
+        type: string
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-ipa:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app /Applications/Xcode-*.app 2>/dev/null | grep -i -v "beta" | sort -V | tail -n 1)
+          if [ -z "$LATEST_XCODE" ]; then
+            LATEST_XCODE="/Applications/Xcode.app"
+          fi
+          echo "Selecting Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Run Swift wire-protocol self-test
+        run: |
+          if [ -d "ios-ipad" ]; then cd ios-ipad; fi
+          swiftc -parse-as-library \
+            Sources/Protocol/PadLinkModels.swift \
+            Sources/Protocol/BinaryProtocol.swift \
+            Tests/ProtocolSelfTest.swift \
+            -o "$RUNNER_TEMP/protocol-selftest"
+          "$RUNNER_TEMP/protocol-selftest"
+
+      - name: Install XcodeGen (prebuilt binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          XG_BIN=$(find /tmp/xcodegen_pkg -type f -name xcodegen | head -n 1)
+          chmod +x "$XG_BIN"
+          echo "$(dirname "$XG_BIN")" >> "$GITHUB_PATH"
+          "$XG_BIN" --version
+
+      - name: Generate Xcode project
+        run: |
+          if [ -d "ios-ipad" ]; then cd ios-ipad; fi
+          BUNDLE_ID="${{ github.event.inputs.bundle_id || 'com.padlink.ipad' }}"
+          BUILD_NUM="${{ github.run_number }}"
+          sed -i '' "s|com.padlink.ipad|${BUNDLE_ID}|g" project.yml
+          sed -i '' "s|CFBundleVersion: \"1\"|CFBundleVersion: \"${BUILD_NUM}\"|g" project.yml
+          sed -i '' "s|CURRENT_PROJECT_VERSION: \"1\"|CURRENT_PROJECT_VERSION: \"${BUILD_NUM}\"|g" project.yml
+          xcodegen generate --spec project.yml
+
+      - name: Build unsigned iPadOS/iOS .app
+        run: |
+          if [ -d "ios-ipad" ]; then cd ios-ipad; fi
+          xcodebuild build \
+            -project PadLink.xcodeproj \
+            -scheme PadLink \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          if [ -d "ios-ipad" ]; then cd ios-ipad; fi
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/PadLink.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: PadLink.app not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -r -9 "PadLink-unsigned.ipa" Payload
+          ls -lh "PadLink-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PadLink-unsigned-ipa
+          path: |
+            ios-ipad/build/PadLink-unsigned.ipa
+            build/PadLink-unsigned.ipa
+          retention-days: 30
