@@ -67,4 +67,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $FileInfo = Get-Item $OutExe
-Write-Host ("Compiled {0} ({1:N1} KB)" -f $FileInfo.FullName, ($FileInfo.Length / 1KB)) -ForegroundColor Green
+$RootExe = Join-Path (Split-Path -Parent $Root) "PadLinkHost.exe"
+Copy-Item -Force $OutExe $RootExe
+Write-Host ("Compiled {0} ({1:N1} KB) and copied to {2}" -f $FileInfo.FullName, ($FileInfo.Length / 1KB), $RootExe) -ForegroundColor Green
